@@ -1,11 +1,10 @@
 name: Build Adhkar APK
 
-# Runs only when you press "Run workflow" (Actions tab). Nothing runs by itself.
 on:
   workflow_dispatch:
 
 permissions:
-  contents: write   # needed to save the encrypted signing key once, and to publish the APK in Releases
+  contents: write
 
 concurrency:
   group: adhkar-apk-build
@@ -21,6 +20,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+
     steps:
       - name: "1) Download the files"
         uses: actions/checkout@v4
@@ -32,19 +32,23 @@ jobs:
           missing=0
           for f in index.html manifest.webmanifest adhkar-icon-192.png adhkar-icon-512.png package.json capacitor.config.json prepare-web.mjs setup.mjs make-android-assets.py integrity.json; do
             if [ ! -f "$f" ]; then
-              echo "::error::ملف ناقص في الريبو: $f  (ارفعه في أول صفحة الريبو، مش جوه فولدر)"
+              echo "::error::ملف ناقص في الريبو: $f"
               missing=1
             fi
           done
+
           if [ "$missing" = "1" ]; then exit 1; fi
+
           if [ -z "$KEY_PASSWORD" ]; then
-            echo "::error::مفيش Secret اسمه ADHKAR_KEY_PASSWORD. اعمله من Settings > Secrets and variables > Actions > New repository secret (الاسم بالظبط ADHKAR_KEY_PASSWORD، والقيمة باسورد طويل 16 حرف أو أكتر)."
+            echo "::error::Secret ADHKAR_KEY_PASSWORD مش موجود."
             exit 1
           fi
+
           if [ "${#KEY_PASSWORD}" -lt 12 ]; then
-            echo "::error::الباسورد قصير. لازم 12 حرف على الأقل (والأفضل 20)."
+            echo "::error::الباسورد قصير."
             exit 1
           fi
+
           echo "Files and password look fine."
 
       - name: "3) Install Node, Java and Python"
@@ -66,30 +70,66 @@ jobs:
           KEY_PASSWORD: ${{ secrets.ADHKAR_KEY_PASSWORD }}
         run: |
           P12="$RUNNER_TEMP/adhkar-release.p12"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git fetch origin "$GITHUB_REF_NAME"
+          git rebase "origin/$GITHUB_REF_NAME"
+
           if [ -f "$ENC_KEY_FILE" ]; then
             echo "Found the saved key - opening it with your password."
+
             if ! openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in "$ENC_KEY_FILE" -out "$P12" -pass env:KEY_PASSWORD 2>/dev/null; then
-              echo "::error::الباسورد مش مطابق للي اتعمل بيه المفتاح. رجّع نفس الباسورد القديم في Secret ADHKAR_KEY_PASSWORD. لو ضاع: امسح فولدر signing من الريبو وهيتعمل مفتاح جديد، بس لازم تمسح التطبيق القديم من الموبايل قبل ما تثبّت الجديد."
+              echo "::error::الباسورد مش مطابق للمفتاح المحفوظ."
               exit 1
             fi
+
           else
             echo "First run - creating a new signing key."
-            keytool -genkeypair -keystore "$P12" -storetype PKCS12 -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Adhkar App" -storepass:env KEY_PASSWORD
+
+            keytool -genkeypair \
+              -keystore "$P12" \
+              -storetype PKCS12 \
+              -alias "$KEY_ALIAS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Adhkar App" \
+              -storepass:env KEY_PASSWORD
+
             mkdir -p signing
-            openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -in "$P12" -out "$ENC_KEY_FILE" -pass env:KEY_PASSWORD
-            openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in "$ENC_KEY_FILE" -out "$P12.check" -pass env:KEY_PASSWORD
+
+            openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt \
+              -in "$P12" \
+              -out "$ENC_KEY_FILE" \
+              -pass env:KEY_PASSWORD
+
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 \
+              -in "$ENC_KEY_FILE" \
+              -out "$P12.check" \
+              -pass env:KEY_PASSWORD
+
             cmp "$P12" "$P12.check"
             rm -f "$P12.check"
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
             git add "$ENC_KEY_FILE"
             git commit -m "Add encrypted signing key"
+
+            git fetch origin "$GITHUB_REF_NAME"
+            git rebase "origin/$GITHUB_REF_NAME"
+
             if ! git push origin "HEAD:${GITHUB_REF_NAME}"; then
-              echo "::error::مقدرتش أحفظ المفتاح في الريبو. افتح Settings > Actions > General > Workflow permissions واختار Read and write permissions ثم Save، وبعدين شغّل الـWorkflow تاني."
+              echo "::error::فشل حفظ مفتاح التوقيع. لم يتم رفع المفتاح."
               exit 1
             fi
           fi
-          keytool -list -keystore "$P12" -storepass:env KEY_PASSWORD -alias "$KEY_ALIAS" > /dev/null
+
+          keytool -list \
+            -keystore "$P12" \
+            -storepass:env KEY_PASSWORD \
+            -alias "$KEY_ALIAS" > /dev/null
+
           echo "P12_PATH=$P12" >> "$GITHUB_ENV"
           echo "Signing key is ready."
 
@@ -118,14 +158,15 @@ jobs:
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           echo "sdk.dir=$SDK" > android/local.properties
           SDKM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+
           if [ -x "$SDKM" ]; then
             yes | "$SDKM" --licenses > /dev/null 2>&1 || true
-            "$SDKM" "platforms;android-35" "build-tools;35.0.0" > /dev/null 2>&1 || echo "::warning::sdkmanager could not install platform 35 (Gradle will try by itself)"
+            "$SDKM" "platforms;android-35" "build-tools;35.0.0" > /dev/null 2>&1 || echo "::warning::sdkmanager could not install platform 35"
           else
-            echo "::warning::sdkmanager not found (Gradle will try by itself)"
+            echo "::warning::sdkmanager not found"
           fi
 
-      - name: "12) Build the APK (takes 5-10 minutes)"
+      - name: "12) Build the APK"
         working-directory: android
         run: |
           chmod +x gradlew
@@ -138,57 +179,82 @@ jobs:
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           BT=$(ls -d "$SDK"/build-tools/*/ | sort -V | tail -n 1)
           BT="${BT%/}"
+
           echo "Using build-tools: $BT"
+
           UNSIGNED=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+
           if [ -z "$UNSIGNED" ]; then
-            echo "::error::مفيش APK طلع من Gradle. شوف خطوة 12 فوق."
+            echo "::error::مفيش APK طلع من Gradle."
             exit 1
           fi
+
           mkdir -p release
+
           "$BT/zipalign" -p -f 4 "$UNSIGNED" "$RUNNER_TEMP/aligned.apk"
-          "$BT/apksigner" sign --ks "$P12_PATH" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEY_PASSWORD --key-pass env:KEY_PASSWORD --out "release/$APK_NAME" "$RUNNER_TEMP/aligned.apk"
+
+          "$BT/apksigner" sign \
+            --ks "$P12_PATH" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEY_PASSWORD \
+            --key-pass env:KEY_PASSWORD \
+            --out "release/$APK_NAME" \
+            "$RUNNER_TEMP/aligned.apk"
+
           echo "BT=$BT" >> "$GITHUB_ENV"
 
       - name: "14) Check the APK"
         run: |
           APK="release/$APK_NAME"
           bad() { echo "::error::$1"; exit 1; }
+
           SIZE=$(stat -c%s "$APK")
           echo "APK size: $SIZE bytes"
-          if [ "$SIZE" -lt 1000000 ]; then bad "حجم الـAPK صغير جدًا ($SIZE) - في حاجة غلط"; fi
+
+          if [ "$SIZE" -lt 1000000 ]; then
+            bad "حجم الـAPK صغير جدًا"
+          fi
 
           unzip -l "$APK" > "$RUNNER_TEMP/apk-list.txt"
-          grep -q "assets/public/index.html" "$RUNNER_TEMP/apk-list.txt" || bad "ملف التطبيق index.html مش جوه الـAPK"
+          grep -q "assets/public/index.html" "$RUNNER_TEMP/apk-list.txt" || bad "index.html مش جوه الـAPK"
+
           INSIDE=$(unzip -p "$APK" assets/public/index.html | wc -c)
           echo "index.html inside the APK: $INSIDE bytes"
-          if [ "$INSIDE" -lt 150000 ]; then bad "index.html جوه الـAPK ناقص ($INSIDE)"; fi
-          if [ "$INSIDE" -ge 150000 ] && [ "$(sha256sum < www/index.html)" != "$(unzip -p "$APK" assets/public/index.html | sha256sum)" ]; then
-            echo "::warning::index.html inside the APK is not byte-identical to www/index.html (check if intended)"
+
+          if [ "$INSIDE" -lt 150000 ]; then
+            bad "index.html جوه الـAPK ناقص"
+          fi
 
           "$BT/apksigner" verify --print-certs "$APK" | tee "$RUNNER_TEMP/certs.txt"
           grep -q "certificate SHA-256 digest:" "$RUNNER_TEMP/certs.txt" || bad "التوقيع مش سليم"
 
           "$BT/aapt2" dump badging "$APK" > "$RUNNER_TEMP/badging.txt"
+
           grep -E "^(package|application-label):" "$RUNNER_TEMP/badging.txt" || true
+
           grep -q "package: name='com.adhkar.app'" "$RUNNER_TEMP/badging.txt" || bad "اسم الحزمة غلط"
           grep -q "versionName='$APP_VERSION'" "$RUNNER_TEMP/badging.txt" || bad "رقم الإصدار غلط"
+
           for p in POST_NOTIFICATIONS USE_EXACT_ALARM RECEIVE_BOOT_COMPLETED ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION; do
-            grep -q "name='android.permission.$p'" "$RUNNER_TEMP/badging.txt" || bad "الإذن $p مش موجود في الـAPK"
+            grep -q "name='android.permission.$p'" "$RUNNER_TEMP/badging.txt" || bad "الإذن $p مش موجود"
           done
+
           echo "Permissions OK."
 
           "$BT/aapt2" dump resources "$APK" > "$RUNNER_TEMP/resources.txt" 2>/dev/null || true
+
           if grep -q "mipmap/ic_launcher" "$RUNNER_TEMP/resources.txt"; then
             for n in ic_stat_adhkar notif_morning notif_evening; do
-              grep -q "drawable/$n" "$RUNNER_TEMP/resources.txt" || bad "الصورة $n مش موجودة في الـAPK"
+              grep -q "drawable/$n" "$RUNNER_TEMP/resources.txt" || bad "الصورة $n مش موجودة"
             done
             echo "Notification icons OK."
           else
-            echo "::warning::could not read the resource list - icon check skipped"
+            echo "::warning::icon check skipped"
           fi
 
           SHA=$(sha256sum "$APK" | cut -d' ' -f1)
           echo "APK_SHA256=$SHA" >> "$GITHUB_ENV"
+
           {
             echo "### APK ready"
             echo "- File: \`$APK_NAME\` ($SIZE bytes)"
@@ -208,6 +274,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           TAG="v${APP_VERSION}-build${GITHUB_RUN_NUMBER}"
+
           {
             echo "تطبيق أذكار الصباح والمساء - الإصدار ${APP_VERSION}"
             echo
@@ -215,8 +282,13 @@ jobs:
             echo
             echo "SHA-256: ${APK_SHA256}"
           } > "$RUNNER_TEMP/notes.md"
-          gh release create "$TAG" "release/$APK_NAME" --title "Adhkar V${APP_VERSION} (build ${GITHUB_RUN_NUMBER})" --notes-file "$RUNNER_TEMP/notes.md"
+
+          gh release create "$TAG" "release/$APK_NAME" \
+            --title "Adhkar V${APP_VERSION} (build ${GITHUB_RUN_NUMBER})" \
+            --notes-file "$RUNNER_TEMP/notes.md"
+
           echo "Release: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+
           echo "### Download" >> "$GITHUB_STEP_SUMMARY"
           echo "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}" >> "$GITHUB_STEP_SUMMARY"
 
