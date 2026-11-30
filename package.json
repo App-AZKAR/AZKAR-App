@@ -1,0 +1,21 @@
+{
+  "name": "adhkar-app",
+  "version": "5.0.0",
+  "private": true,
+  "description": "Adhkar - morning and evening remembrances (Capacitor Android build)",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "web": "node prepare-web.mjs",
+    "setup": "node setup.mjs",
+    "icons": "python3 make-android-assets.py",
+    "sync": "npx cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.0.0",
+    "@capacitor/cli": "^7.0.0",
+    "@capacitor/core": "^7.0.0",
+    "@capacitor/local-notifications": "^7.0.0",
+    "@capacitor/share": "^7.0.0",
+    "@fontsource/amiri-quran": "^5.0.0"
+  }
+}

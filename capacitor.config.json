@@ -1,0 +1,16 @@
+{
+  "appId": "com.adhkar.app",
+  "appName": "أذكار",
+  "webDir": "www",
+  "backgroundColor": "#000000",
+  "android": {
+    "backgroundColor": "#000000",
+    "adjustMarginsForEdgeToEdge": "auto"
+  },
+  "plugins": {
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_adhkar",
+      "iconColor": "#0F7B65"
+    }
+  }
+}
